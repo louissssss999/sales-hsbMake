@@ -27,39 +27,44 @@ create table public.roi_scenarios (
 
 	input_company_name text,
 	input_company_revenue numeric,
-	input_projects_per_year integer,
-	input_elements_per_project integer,
-	input_manual_stations integer,
-	input_cnc_machines integer,
+	input_projects_per_year numeric,
+	input_elements_per_project numeric,
+	input_average_element_length numeric,
+	input_manual_stations numeric,
+	input_cnc_machines numeric,
 	input_product_types text[] default '{}',
 	input_element_types text[] default '{}',
+	input_system_integration text[] default '{}',
 	input_other_element boolean default false,
 	input_other_element_label text,
-	input_num_designers integer,
+	input_other_system_integration boolean default false,
+	input_other_system_integration_label text,
+	input_num_designers numeric,
 	input_designer_salary numeric,
-	input_num_supervisors integer,
+	input_num_supervisors numeric,
 	input_supervisor_salary numeric,
-	input_num_operators integer,
+	input_num_operators numeric,
 	input_operator_salary numeric,
 	input_cost_of_filing_time_per_hour numeric,
 	input_filing_time_hours numeric,
-	input_prints_per_project integer,
+	input_prints_per_project numeric,
 	input_cost_per_print numeric,
 	input_error_rate numeric,
 	input_cost_of_errors numeric,
 	input_cost_hardware numeric,
 	input_cost_current_server numeric,
 	input_go_live_date text,
-	input_country text,
+	input_contact_email text,
+	input_currency text,
 	input_language text,
 
-	setup_servers integer,
-	setup_offices integer,
-	setup_clients integer,
+	setup_servers numeric,
+	setup_offices numeric,
+	setup_clients numeric,
 
 	output_roi_3_year numeric,
 	output_net_benefit_year_3 numeric,
-	output_payback_period text,
+	output_payback_period numeric,
 	output_average_annual_savings numeric,
 	output_cumulative_benefit_3y numeric,
 	output_products_total numeric,
@@ -76,6 +81,11 @@ create table public.roi_scenarios (
 	state_selected_map_node_id text,
 	state_preview_connection_point jsonb,
 
+	pdf_file_name text,
+	pdf_storage_path text,
+	pdf_public_url text,
+	pdf_generated_at timestamptz,
+
 	created_at timestamptz not null default now()
 );
 ```
@@ -89,6 +99,7 @@ alter table public.roi_scenarios enable row level security;
 
 drop policy if exists "anon can insert scenarios" on public.roi_scenarios;
 drop policy if exists "anon can read scenarios" on public.roi_scenarios;
+drop policy if exists "anon can update scenarios" on public.roi_scenarios;
 
 create policy "anon can insert scenarios"
 on public.roi_scenarios
@@ -101,13 +112,34 @@ on public.roi_scenarios
 for select
 to anon
 using (true);
+
+create policy "anon can update scenarios"
+on public.roi_scenarios
+for update
+to anon
+using (true)
+with check (true);
 ```
 
 For production, replace this with authenticated policies.
 
 ### 3) Use Save/Load in the app
 
-1. Click Save (or Load) in the side menu.
-2. Enter your Supabase project URL and anon key (saved in localStorage).
-3. Save returns a numeric scenario ID.
-4. Use that ID in Load to restore a scenario.
+1. Configure `SUPABASE_PROJECT_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_BUCKET` directly in `index.html`.
+2. Complete the form and go to Results: the app saves automatically to Supabase.
+3. The same row is updated on subsequent saves (based on the saved `id`).
+4. PDF metadata fields are included in each save: `pdf_file_name`, `pdf_storage_path`, `pdf_public_url`, `pdf_generated_at`.
+
+To set storage info before a save, call this in the browser console:
+
+```js
+window.setScenarioPdfInfo({
+	storagePath: 'roi-reports/hsbcad-roi-report.pdf'
+});
+```
+
+The app will build `pdf_public_url` automatically from:
+
+- `SUPABASE_PROJECT_URL`
+- `SUPABASE_BUCKET`
+- `storagePath`

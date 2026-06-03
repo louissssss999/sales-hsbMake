@@ -2792,12 +2792,31 @@
             const SUPABASE_PROJECT_URL = 'https://uimnbionirmqtwfqsvox.supabase.co';
             const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVpbW5iaW9uaXJtcXR3ZnFzdm94Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkxMjg0MjEsImV4cCI6MjA5NDcwNDQyMX0.uUaFniCACYRougyFEJpcRBGsixuEBQ3744OXW1Tn8W0';
             const SUPABASE_TABLE = 'roi_scenarios';
+            const SUPABASE_BUCKET = 'your-bucket-name';
             let supabaseClient = null;
             let autoSaveTimer = null;
             let lastAutoSavedSignature = '';
             let autoSavedScenarioId = null;
             let isAutoSaving = false;
             let hideSupabaseStatusTimer = null;
+            let latestPdfFileName = null;
+            let latestPdfStoragePath = null;
+            let latestPdfPublicUrl = null;
+            let latestPdfGeneratedAt = null;
+
+            function buildSupabasePublicUrl(storagePath) {
+                if (!storagePath || !SUPABASE_PROJECT_URL || !SUPABASE_BUCKET) return null;
+                const normalizedPath = String(storagePath).replace(/^\/+/, '');
+                if (!normalizedPath) return null;
+                return `${SUPABASE_PROJECT_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${normalizedPath}`;
+            }
+
+            window.setScenarioPdfInfo = function(payload = {}) {
+                latestPdfStoragePath = payload?.storagePath ? String(payload.storagePath).trim() : null;
+                latestPdfPublicUrl = payload?.publicUrl
+                    ? String(payload.publicUrl).trim()
+                    : buildSupabasePublicUrl(latestPdfStoragePath);
+            };
 
             function setSupabaseStatus(mode, title, detail = '') {
                 const statusNode = document.getElementById('supabaseStatus');
@@ -3002,7 +3021,11 @@
                     state_map_node_state: mapNodeState,
                     state_manual_map_links: manualMapLinks,
                     state_selected_map_node_id: selectedMapNodeId,
-                    state_preview_connection_point: previewConnectionPoint
+                    state_preview_connection_point: previewConnectionPoint,
+                    pdf_file_name: latestPdfFileName,
+                    pdf_storage_path: latestPdfStoragePath,
+                    pdf_public_url: latestPdfPublicUrl,
+                    pdf_generated_at: latestPdfGeneratedAt
                 };
             }
 
@@ -3107,6 +3130,10 @@
                 }
                 selectedMapNodeId = record.state_selected_map_node_id || null;
                 previewConnectionPoint = record.state_preview_connection_point || null;
+                latestPdfFileName = record.pdf_file_name || null;
+                latestPdfStoragePath = record.pdf_storage_path || null;
+                latestPdfPublicUrl = record.pdf_public_url || null;
+                latestPdfGeneratedAt = record.pdf_generated_at || null;
 
                 renderCncMachineTypeInputs();
                 updateSelectableCards();
@@ -3129,18 +3156,127 @@
             }
 
             async function saveScenarioToSupabase({ auto = false } = {}) {
-                // Supabase save disabled - comment out to re-enable
-                return { ok: true };
+                if (auto && !allSectionsComplete()) {
+                    return { ok: false, skipped: true, reason: 'incomplete' };
+                }
+
+                const client = ensureSupabaseClient();
+                if (!client) {
+                    return { ok: false, skipped: true, reason: 'missing-client' };
+                }
+
+                if (isAutoSaving && auto) {
+                    return { ok: false, skipped: true, reason: 'auto-save-running' };
+                }
+
+                const baseRecord = collectScenarioRecord(getDefaultScenarioName());
+                const record = normalizeRecordForSupabase(baseRecord);
+                const signature = getRecordSignature(record);
+
+                if (auto && signature === lastAutoSavedSignature) {
+                    return { ok: true, skipped: true, reason: 'unchanged' };
+                }
+
+                if (auto) {
+                    isAutoSaving = true;
+                }
+
+                try {
+                    let savedId = autoSavedScenarioId;
+
+                    if (savedId) {
+                        const { data, error } = await client
+                            .from(SUPABASE_TABLE)
+                            .update(record)
+                            .eq('id', savedId)
+                            .select('id')
+                            .maybeSingle();
+
+                        if (error) {
+                            throw error;
+                        }
+
+                        if (!data?.id) {
+                            const insertResult = await client
+                                .from(SUPABASE_TABLE)
+                                .insert(record)
+                                .select('id')
+                                .single();
+                            if (insertResult.error) {
+                                throw insertResult.error;
+                            }
+                            savedId = insertResult.data?.id || null;
+                        }
+                    } else {
+                        const { data, error } = await client
+                            .from(SUPABASE_TABLE)
+                            .insert(record)
+                            .select('id')
+                            .single();
+
+                        if (error) {
+                            throw error;
+                        }
+                        savedId = data?.id || null;
+                    }
+
+                    autoSavedScenarioId = savedId;
+                    lastAutoSavedSignature = signature;
+                    setSupabaseStatus('', '');
+                    return { ok: true, id: savedId };
+                } catch (error) {
+                    const message = error?.message || 'Unknown Supabase error';
+                    setSupabaseStatus('error', 'Supabase save failed', message);
+                    return { ok: false, error };
+                } finally {
+                    if (auto) {
+                        isAutoSaving = false;
+                    }
+                }
             }
 
             function scheduleAutoSaveIfComplete() {
-                // Auto-save disabled - comment out to re-enable
-                return;
+                if (!allSectionsComplete()) return;
+                if (autoSaveTimer) {
+                    clearTimeout(autoSaveTimer);
+                }
+                autoSaveTimer = setTimeout(() => {
+                    saveScenarioToSupabase({ auto: true });
+                }, 1200);
             }
 
             async function loadScenarioFromSupabase() {
-                // Supabase load disabled
-                return;
+                const client = ensureSupabaseClient();
+                if (!client) return;
+
+                const scenarioIdRaw = window.prompt('Enter scenario ID to load');
+                if (scenarioIdRaw === null) return;
+
+                const scenarioId = Number.parseInt(String(scenarioIdRaw).trim(), 10);
+                if (!Number.isFinite(scenarioId) || scenarioId <= 0) {
+                    window.alert('Invalid scenario ID.');
+                    return;
+                }
+
+                try {
+                    const { data, error } = await client
+                        .from(SUPABASE_TABLE)
+                        .select('*')
+                        .eq('id', scenarioId)
+                        .single();
+
+                    if (error) {
+                        throw error;
+                    }
+
+                    restoreScenarioRecord(data);
+                    autoSavedScenarioId = scenarioId;
+                    lastAutoSavedSignature = getRecordSignature(normalizeRecordForSupabase(collectScenarioRecord(getDefaultScenarioName())));
+                    setSupabaseStatus('', '');
+                } catch (error) {
+                    const message = error?.message || 'Unknown Supabase error';
+                    setSupabaseStatus('error', 'Supabase load failed', message);
+                }
             }
 
             function renderCncMachineTypeInputs() {
@@ -4555,6 +4691,8 @@
 
                 const exportName = 'hsbcad-roi-report.pdf';
                 pdf.save(exportName);
+                latestPdfFileName = exportName;
+                latestPdfGeneratedAt = new Date().toISOString();
             }
 
             function parseNumberValue(selector) {
